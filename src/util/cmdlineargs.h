@@ -45,6 +45,10 @@ class CmdlineArgs final {
     bool getControllerAbortOnWarning() const {
         return m_controllerAbortOnWarning;
     }
+    /// 0 means the control API is disabled (the default).
+    quint16 getControlApiPort() const {
+        return m_controlApiPort;
+    }
     bool getDeveloper() const { return m_developer; }
 #ifdef MIXXX_USE_QML
     bool isQml() const {
@@ -106,6 +110,7 @@ class CmdlineArgs final {
     bool m_controllerDebug;
     bool m_controllerPreviewScreens;
     bool m_controllerAbortOnWarning; // Controller Engine will be stricter
+    quint16 m_controlApiPort; // 0 = control API disabled
     bool m_developer; // Developer Mode
 #ifdef MIXXX_USE_QML
     bool m_qml;

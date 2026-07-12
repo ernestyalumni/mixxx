@@ -31,6 +31,7 @@
 #include "mixer/playerinfo.h"
 #include "mixer/playermanager.h"
 #include "moc_coreservices.cpp"
+#include "network/controlapiserver.h"
 #include "preferences/dialog/dlgpreferences.h"
 #include "preferences/settingsmanager.h"
 #ifdef __MODPLUG__
@@ -788,6 +789,16 @@ void CoreServices::initialize(QApplication* pApp) {
         if (SoundSourceProxy::isFileNameSupported(musicFiles.at(i))) {
             m_pPlayerManager->slotLoadToDeck(musicFiles.at(i), i + 1);
         }
+    }
+
+    // Localhost automation surface for external agents/scripts; off unless
+    // --control-api-port was passed. Created last so every control it can
+    // touch already exists.
+    const quint16 controlApiPort = m_cmdlineArgs.getControlApiPort();
+    if (controlApiPort > 0) {
+        // Owned by the unique_ptr, so deliberately not Qt-parented.
+        m_pControlApiServer = std::make_unique<ControlApiServer>(
+                controlApiPort, m_pPlayerManager.get());
     }
 
     m_isInitialized = true;
