@@ -17,6 +17,7 @@ class RecordingManager;
 class BroadcastManager;
 #endif
 class ControllerManager;
+class ControlApiServer;
 class VinylControlManager;
 class TrackCollectionManager;
 class Library;
@@ -147,6 +148,7 @@ class CoreServices : public QObject {
 
     std::unique_ptr<SkinControls> m_pSkinControls;
     std::unique_ptr<ControlPushButton> m_pTouchShift;
+    std::unique_ptr<ControlApiServer> m_pControlApiServer;
 
     Timer m_runtime_timer;
     const CmdlineArgs& m_cmdlineArgs;

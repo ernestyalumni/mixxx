@@ -54,6 +54,7 @@ CmdlineArgs::CmdlineArgs()
           m_rescanLibrary(false),
           m_controllerDebug(false),
           m_controllerAbortOnWarning(false),
+          m_controlApiPort(0),
           m_developer(false),
           m_stats(false),
 #ifdef MIXXX_USE_QML
@@ -240,6 +241,15 @@ bool CmdlineArgs::parse(const QStringList& arguments, CmdlineArgs::ParseMode mod
     timelinePathDeprecated.setValueName(timelinePath.valueName());
     parser.addOption(timelinePath);
     parser.addOption(timelinePathDeprecated);
+
+    const QCommandLineOption controlApiPort(QStringLiteral("control-api-port"),
+            forUserFeedback ? QCoreApplication::translate("CmdlineArgs",
+                                      "Serve a line-delimited JSON control API for external "
+                                      "automation on 127.0.0.1 at the given TCP port. "
+                                      "Disabled when omitted.")
+                            : QString(),
+            QStringLiteral("port"));
+    parser.addOption(controlApiPort);
 
     const QCommandLineOption enableLegacyVuMeter(QStringLiteral("enable-legacy-vumeter"),
             forUserFeedback ? QCoreApplication::translate("CmdlineArgs",
@@ -467,6 +477,17 @@ bool CmdlineArgs::parse(const QStringList& arguments, CmdlineArgs::ParseMode mod
         m_timelinePath = parser.value(timelinePath);
     } else if (parser.isSet(timelinePathDeprecated)) {
         m_timelinePath = parser.value(timelinePathDeprecated);
+    }
+
+    if (parser.isSet(controlApiPort)) {
+        bool parsedOk = false;
+        const uint port = parser.value(controlApiPort).toUInt(&parsedOk);
+        if (parsedOk && port > 0 && port <= 65535) {
+            m_controlApiPort = static_cast<quint16>(port);
+        } else {
+            fputs("\ncontrol-api-port must be a TCP port number (1-65535).\n",
+                    stdout);
+        }
     }
 
     m_useLegacyVuMeter = parser.isSet(enableLegacyVuMeter);
