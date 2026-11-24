@@ -864,6 +864,10 @@ void CoreServices::finalize() {
         return;
     }
 
+    // Join the control worker before PlayerManager, controls or settings die.
+    // Its pending GUI load callbacks are discarded with the server facade.
+    m_pControlApiServer.reset();
+
     Timer t("CoreServices::~CoreServices");
     t.start();
 

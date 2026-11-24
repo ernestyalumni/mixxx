@@ -1,40 +1,21 @@
 #pragma once
 
-#include <QHash>
 #include <QJsonObject>
 #include <QObject>
-#include <QString>
+#include <QThread>
 
-#include "preferences/usersettings.h"
-
-class QTcpServer;
-class QTcpSocket;
-class ControlProxy;
+class ControlApiWorker;
 class PlayerManager;
 
-/// A localhost-only, line-delimited JSON control surface for external
-/// automation (scripts, AI agents, test harnesses). Disabled unless
-/// `--control-api-port <port>` is passed on the command line.
-///
-/// Protocol: one JSON object per line, both directions.
-///
-/// Requests:
-///   {"op":"ping"}
-///   {"op":"get","group":"[Channel1]","key":"bpm"}
-///   {"op":"set","group":"[Channel1]","key":"play","value":1}
-///   {"op":"subscribe","group":"[Channel1]","key":"beat_active"}
-///   {"op":"unsubscribe","group":"[Channel1]","key":"beat_active"}
-///   {"op":"load","deck":1,"path":"/absolute/file.mp3","play":false}
-///
-/// Responses carry {"ok":true,...} or {"ok":false,"error":"..."} plus the
-/// request's "id" field, if one was sent. Subscribed control changes are
-/// pushed as {"event":"change","group":...,"key":...,"value":...}.
-///
-/// Everything runs on the main thread's event loop: ControlObject get/set is
-/// thread-safe anyway, but ControlProxy instances must be created and
-/// destroyed on one thread (see ControlProxy docs), and
-/// PlayerManager::slotLoadLocationToPlayer expects to run on the main
-/// thread. The server binds to 127.0.0.1 only, never a routable interface.
+/// Localhost-only line-delimited JSON control API; off unless
+/// --control-api-port is supplied. ping/get/gain-set/subscribe/unsubscribe use
+/// a dedicated event loop, not the GUI loop. ControlObject access is thread-safe.
+/// FX writes use high-priority GUI events to preserve the effect-engine pipe's
+/// single producer; their ACK is sent only after that owner-thread handler ran.
+/// Socket/proxy creation and destruction stay on that worker thread.
+/// load is dispatched asynchronously to the owning GUI thread; its reply is
+/// sent only after PlayerManager accepted the load. No worker ever waits on GUI.
+/// Replies echo optional request id; change notifications keep their old shape.
 class ControlApiServer : public QObject {
     Q_OBJECT
   public:
@@ -44,29 +25,21 @@ class ControlApiServer : public QObject {
     ~ControlApiServer() override;
 
     bool isListening() const;
+    quint16 serverPort() const;
 
-  private slots:
-    void slotNewConnection();
+  signals:
+    void requestFinished(quint64 token, QJsonObject reply);
 
   private:
-    struct Subscription {
-        ControlProxy* pProxy{nullptr};
-    };
-
-    void handleLine(QTcpSocket* pSocket, const QByteArray& line);
-    QJsonObject handleRequest(QTcpSocket* pSocket, const QJsonObject& request);
-    QJsonObject handleGet(const QJsonObject& request) const;
-    QJsonObject handleSet(const QJsonObject& request) const;
-    QJsonObject handleSubscribe(QTcpSocket* pSocket, const QJsonObject& request);
-    QJsonObject handleUnsubscribe(QTcpSocket* pSocket, const QJsonObject& request);
+    friend class ControlApiWorker;
+    void queueLoad(quint64 token, const QJsonObject& request);
+    void queueEffectSet(quint64 token, const QJsonObject& request);
+    bool event(QEvent* pEvent) override;
     QJsonObject handleLoad(const QJsonObject& request) const;
-    void sendJson(QTcpSocket* pSocket, QJsonObject object) const;
-    void dropSubscriptions(QTcpSocket* pSocket);
 
-    QTcpServer* m_pServer;
     PlayerManager* m_pPlayerManager;
-    // Per-socket subscriptions, keyed by "group,key". The ControlProxy
-    // objects are parented to this server but deleted eagerly when a
-    // socket unsubscribes or disconnects.
-    QHash<QTcpSocket*, QHash<QString, Subscription>> m_subscriptions;
+    QThread m_thread;
+    ControlApiWorker* m_pWorker;
+    bool m_listening{false};
+    quint16 m_port{0};
 };
