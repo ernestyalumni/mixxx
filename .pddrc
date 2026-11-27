@@ -1,0 +1,8 @@
+version: "1.0"
+contexts:
+  control_api_mixer:
+    paths: ["*control_api_mixer*"]
+    defaults:
+      outputs:
+        code:
+          path: "src/network/controlapiserver.cpp"

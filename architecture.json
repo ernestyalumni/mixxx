@@ -1,0 +1,11 @@
+[
+  {
+    "reason": "Operate a Mixxx mixer without manual setup while preserving thread ownership.",
+    "description": "Fork-only loopback JSON control service. Header, registry snapshot, CLI and CoreServices wiring are integration dependencies, not additional generated outputs.",
+    "dependencies": [],
+    "priority": 1,
+    "filename": "control_api_mixer_C++.prompt",
+    "filepath": "src/network/controlapiserver.cpp",
+    "tags": ["mixer", "automation", "fork"]
+  }
+]
