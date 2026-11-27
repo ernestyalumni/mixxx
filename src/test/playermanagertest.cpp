@@ -1,11 +1,16 @@
 #include <gtest/gtest.h>
 
+#include <QElapsedTimer>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <QTest>
 #include <gsl/pointers>
 
 #include "control/controlindicatortimer.h"
 #include "database/mixxxdb.h"
+#include "effects/effectchain.h"
 #include "effects/effectsmanager.h"
+#include "effects/effectslot.h"
 #include "engine/channels/enginedeck.h"
 #include "engine/enginebuffer.h"
 #include "engine/enginemixer.h"
@@ -16,6 +21,7 @@
 #include "mixer/deck.h"
 #include "mixer/playerinfo.h"
 #include "mixer/playermanager.h"
+#include "network/controlapiserver.h"
 #include "sources/soundsourceproxy.h"
 #include "test/mixxxdbtest.h"
 #include "test/soundsourceproviderregistration.h"
@@ -139,6 +145,79 @@ class PlayerManagerTest : public MixxxDbTest, SoundSourceProviderRegistration {
     std::shared_ptr<RecordingManager> m_pRecordingManager;
     std::shared_ptr<Library> m_pLibrary;
 };
+
+namespace {
+
+class ScopedMixerProfile {
+  protected:
+    ScopedMixerProfile()
+            : m_previous(CmdlineArgs::Instance()) {
+        if (!m_profile.isValid()) {
+            qFatal("Cannot create isolated mixer profile");
+        }
+        CmdlineArgs::Instance().setSettingsPath(m_profile.path());
+    }
+    ~ScopedMixerProfile() {
+        CmdlineArgs::Instance() = m_previous;
+    }
+
+  private:
+    QTemporaryDir m_profile;
+    CmdlineArgs m_previous;
+};
+
+} // namespace
+
+class RustMixerTest : private ScopedMixerProfile,
+                      public PlayerManagerTest,
+                      public testing::WithParamInterface<int> {};
+
+TEST_P(RustMixerTest, HandsFreeSession) {
+    const auto driver = qEnvironmentVariable("MIXXX_RUST_MIXER_DRIVER");
+    if (driver.isEmpty()) {
+        GTEST_SKIP() << "Set MIXXX_RUST_MIXER_DRIVER to the claw-dj mixxx_decks example";
+    }
+    ASSERT_EQ(m_pPlayerManager->numberOfDecks(), 2);
+    ControlApiServer server(0, m_pPlayerManager.get(), *m_pEffectsManager);
+    ASSERT_TRUE(server.isListening());
+    QStringList paths;
+    const QStringList files{kTrackLocationTest1, kTrackLocationTest2,
+            kTestFile1, QStringLiteral("sine-30.wav")};
+    for (int i = 0; i < GetParam(); ++i) {
+        const auto path = getTestDataDir().filePath(QStringLiteral("deck-%1.%2")
+                                                           .arg(i + 1)
+                                                           .arg(QFileInfo(files[i]).suffix()));
+        ASSERT_TRUE(QFile::copy(getTestDir().filePath(files[i]), path));
+        paths.append(path);
+    }
+    QProcess client;
+    auto env = QProcessEnvironment::systemEnvironment();
+    env.insert("MIXXX_FIXTURE_PORT", QString::number(server.serverPort()));
+    client.setProcessEnvironment(env);
+    client.start(driver, paths);
+    ASSERT_TRUE(client.waitForStarted(3000));
+    QElapsedTimer deadline;
+    deadline.start();
+    while (client.state() != QProcess::NotRunning && deadline.elapsed() < 45000) {
+        QCoreApplication::processEvents();
+        m_pEngine->process(1024);
+        client.waitForFinished(5);
+    }
+    ASSERT_EQ(client.state(), QProcess::NotRunning);
+    ASSERT_EQ(client.exitStatus(), QProcess::NormalExit);
+    ASSERT_EQ(client.exitCode(), 0) << client.readAllStandardError().constData();
+    EXPECT_EQ(m_pPlayerManager->numberOfDecks(), GetParam());
+    const auto chain = m_pEffectsManager->getStandardEffectChain(1);
+    ASSERT_TRUE(chain);
+    EXPECT_QSTRING_EQ(chain->getEffectSlot(2)->id(), QStringLiteral("org.mixxx.effects.echo"));
+    for (int i = 0; i < GetParam(); ++i) {
+        const auto track = m_pPlayerManager->getDeck(i)->getLoadedTrack();
+        ASSERT_TRUE(track);
+        EXPECT_QSTRING_EQ(track->getLocation(), paths[i]);
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(DeckCounts, RustMixerTest, testing::Values(2, 3, 4));
 
 TEST_F(PlayerManagerTest, UnEjectTest) {
     // Ejecting an empty deck with no previously-recorded ejected track has no effect.

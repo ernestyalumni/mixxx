@@ -4,6 +4,7 @@
 #include <QEvent>
 #include <QFileInfo>
 #include <QHostAddress>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonValue>
 #include <QPointer>
@@ -13,8 +14,13 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 
+#include "control/control.h"
 #include "control/controlobject.h"
+#include "util/defs.h"
 #include "control/controlproxy.h"
+#include "effects/effectchain.h"
+#include "effects/effectsmanager.h"
+#include "effects/effectslot.h"
 #include "mixer/playermanager.h"
 #include "moc_controlapiserver.cpp"
 #include "util/logger.h"
@@ -37,6 +43,11 @@ class EffectSetEvent final : public QEvent {
             : QEvent(eventType()), run(std::move(task)) {}
     std::function<void()> run;
 };
+
+bool isDeckCount(const QString& group, const QString& key) {
+    return key == QLatin1String("num_decks") &&
+            (group == QLatin1String("[App]") || group == QLatin1String("[Master]"));
+}
 
 QString subscriptionKey(const QString& group, const QString& key) {
     return group + QChar(',') + key;
@@ -111,6 +122,12 @@ ControlApiServer::ControlApiServer(quint16 port,
     }, Qt::BlockingQueuedConnection);
 }
 
+ControlApiServer::ControlApiServer(quint16 port, PlayerManager* pPlayerManager,
+        EffectsManager& effectsManager, QObject* pParent)
+        : ControlApiServer(port, pPlayerManager, pParent) {
+    m_pEffectsManager = &effectsManager;
+}
+
 ControlApiServer::~ControlApiServer() {
     // Worker never blocks on the GUI (including load), so GUI-thread shutdown
     // cannot deadlock against a load request waiting to run here.
@@ -121,15 +138,15 @@ ControlApiServer::~ControlApiServer() {
 bool ControlApiServer::isListening() const { return m_listening; }
 quint16 ControlApiServer::serverPort() const { return m_port; }
 
-void ControlApiServer::queueLoad(quint64 token, const QJsonObject& request) {
+void ControlApiServer::queueGuiRequest(quint64 token, const QJsonObject& request) {
     // Called on worker, but functor is owned/executed by this GUI-thread object.
     // Pending callbacks are removed if the facade is destroyed.
     QMetaObject::invokeMethod(this, [this, token, request] {
-        emit requestFinished(token, handleLoad(request));
+        emit requestFinished(token, handleGuiRequest(request));
     }, Qt::QueuedConnection);
 }
 
-void ControlApiServer::queueEffectSet(quint64 token, const QJsonObject& request) {
+void ControlApiServer::queueOwnerThreadSet(quint64 token, const QJsonObject& request) {
     auto task = std::make_unique<EffectSetEvent>([this, token, request] {
         emit requestFinished(token, ControlApiWorker::applySet(request));
     });
@@ -208,17 +225,20 @@ void ControlApiWorker::handleLine(QTcpSocket* pSocket, const QByteArray& line) {
     const QJsonObject request = doc.object();
     const QString op = request.value("op").toString();
     const QString group = request.value("group").toString();
-    const bool effectSet = op == QLatin1String("set") &&
+    const bool ownerThreadSet = op == QLatin1String("set") &&
             (group.startsWith(QLatin1String("[EffectRack")) ||
-                    group.startsWith(QLatin1String("[QuickEffectRack")));
-    if (op == QLatin1String("load") || effectSet) {
+                    group.startsWith(QLatin1String("[QuickEffectRack")) ||
+                    group.startsWith(QLatin1String("[EqualizerRack")) ||
+                    isDeckCount(group, request.value("key").toString()));
+    if (op == QLatin1String("load") || op == QLatin1String("select_builtin_effect") ||
+            op == QLatin1String("list_builtin_effects") || ownerThreadSet) {
         const quint64 token = ++m_nextLoad;
         m_pendingLoads.insert(token, PendingLoad{pSocket, request});
         m_pendingSockets.insert(pSocket);
-        if (effectSet) {
-            m_pOwner->queueEffectSet(token, request);
+        if (ownerThreadSet) {
+            m_pOwner->queueOwnerThreadSet(token, request);
         } else {
-            m_pOwner->queueLoad(token, request);
+            m_pOwner->queueGuiRequest(token, request);
         }
         return;
     }
@@ -236,7 +256,27 @@ QJsonObject ControlApiWorker::handleRequest(
     const QString op = request.value("op").toString();
     if (op == QLatin1String("ping")) {
         return QJsonObject{{"ok", true}, {"pong", true},
-                {"control_api_version", 2}, {"timing_thread", "dedicated"}};
+                {"control_api_version", 2}, {"timing_thread", "dedicated"},
+                {"owner_thread_deck_count", true}};
+    }
+    if (op == QLatin1String("list")) {
+        const auto group = request.value("group");
+        if (!group.isUndefined() && !group.isString()) {
+            return errorReply("'group' must be a string");
+        }
+        const QString filter = group.toString();
+        QSet<QString> names;
+        for (const auto& key : ControlDoublePrivate::liveKeys()) {
+            if (group.isUndefined()) {
+                names.insert(key.group);
+            } else if (key.group == filter) {
+                names.insert(key.item);
+            }
+        }
+        auto sorted = names.values();
+        sorted.sort();
+        return QJsonObject{{"ok", true},
+                {group.isUndefined() ? "groups" : "keys", QJsonArray::fromStringList(sorted)}};
     }
     if (op == QLatin1String("get")) {
         return handleGet(request);
@@ -274,7 +314,18 @@ QJsonObject ControlApiWorker::applySet(const QJsonObject& request) {
     if (!ControlObject::exists(configKey)) {
         return errorReply("no such control: " + group + "," + key);
     }
-    ControlObject::set(configKey, value.toDouble());
+    if (isDeckCount(group, key)) {
+        const int count = value.toInt(-1);
+        if (count < 1 || count > kMaxNumberOfDecks || count < ControlObject::get(configKey)) {
+            return errorReply("deck count must be a whole number within the supported range and cannot decrease");
+        }
+        ControlObject::set(configKey, count);
+        if (ControlObject::get(configKey) != count) {
+            return errorReply("deck count was not applied");
+        }
+    } else {
+        ControlObject::set(configKey, value.toDouble());
+    }
     return QJsonObject{{"ok", true}};
 }
 
@@ -317,6 +368,50 @@ QJsonObject ControlApiWorker::handleUnsubscribe(
     }
     subscription.pProxy->deleteLater();
     return QJsonObject{{"ok", true}};
+}
+
+QJsonObject ControlApiServer::handleGuiRequest(const QJsonObject& request) const {
+    const auto op = request.value("op").toString();
+    if (op == QLatin1String("load")) {
+        return handleLoad(request);
+    }
+    if (!m_pEffectsManager) {
+        return errorReply("no effects manager");
+    }
+    const auto backend = m_pEffectsManager->getBackendManager();
+    if (op == QLatin1String("list_builtin_effects")) {
+        QStringList ids;
+        for (const auto& manifest : backend->getManifests()) {
+            if (manifest && manifest->backendType() == EffectBackendType::BuiltIn) {
+                ids.append(manifest->id());
+            }
+        }
+        ids.sort();
+        return QJsonObject{{"ok", true}, {"ids", QJsonArray::fromStringList(ids)}};
+    }
+    const int unit = request.value("unit").toInt(-1);
+    const int slot = request.value("slot").toInt(-1);
+    const auto chain = m_pEffectsManager->getEffectChain(
+            QStringLiteral("[EffectRack1_EffectUnit%1]").arg(unit));
+    if (!chain || slot < 1 || slot > chain->getEffectSlots().size()) {
+        return errorReply("no such effect unit or slot");
+    }
+    const auto id = request.value("effect_id").toString();
+    for (const auto& manifest : backend->getManifests()) {
+        if (!manifest || manifest->backendType() != EffectBackendType::BuiltIn ||
+                manifest->id() != id) {
+            continue;
+        }
+        const auto target = chain->getEffectSlot(slot - 1);
+        if (target->id() != id || target->backendType() != EffectBackendType::BuiltIn) {
+            target->loadEffectWithDefaults(manifest);
+        }
+        if (target->id() != id || target->backendType() != EffectBackendType::BuiltIn) {
+            return errorReply("effect was not loaded");
+        }
+        return QJsonObject{{"ok", true}, {"effect_id", id}};
+    }
+    return errorReply("no such built-in effect");
 }
 
 QJsonObject ControlApiServer::handleLoad(const QJsonObject& request) const {

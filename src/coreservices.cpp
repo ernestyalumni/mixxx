@@ -742,7 +742,7 @@ void CoreServices::initialize() {
     if (controlApiPort > 0) {
         // Owned by the unique_ptr, so deliberately not Qt-parented.
         m_pControlApiServer = std::make_unique<ControlApiServer>(
-                controlApiPort, m_pPlayerManager.get());
+                controlApiPort, m_pPlayerManager.get(), *m_pEffectsManager);
     }
 
     m_isInitialized = true;

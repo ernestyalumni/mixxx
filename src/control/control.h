@@ -61,6 +61,7 @@ class ControlDoublePrivate : public QObject {
 
     // Returns a list of all existing instances.
     static QList<QSharedPointer<ControlDoublePrivate>> getAllInstances();
+    static QList<ConfigKey> liveKeys();
     // Clears all existing instances and returns them as a list.
     static QList<QSharedPointer<ControlDoublePrivate>> takeAllInstances();
 

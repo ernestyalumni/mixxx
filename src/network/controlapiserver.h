@@ -6,6 +6,7 @@
 
 class ControlApiWorker;
 class PlayerManager;
+class EffectsManager;
 
 /// Localhost-only line-delimited JSON control API; off unless
 /// --control-api-port is supplied. ping/get/gain-set/subscribe/unsubscribe use
@@ -22,6 +23,8 @@ class ControlApiServer : public QObject {
     ControlApiServer(quint16 port,
             PlayerManager* pPlayerManager,
             QObject* pParent = nullptr);
+    ControlApiServer(quint16 port, PlayerManager* pPlayerManager,
+            EffectsManager& effectsManager, QObject* pParent = nullptr);
     ~ControlApiServer() override;
 
     bool isListening() const;
@@ -32,12 +35,14 @@ class ControlApiServer : public QObject {
 
   private:
     friend class ControlApiWorker;
-    void queueLoad(quint64 token, const QJsonObject& request);
-    void queueEffectSet(quint64 token, const QJsonObject& request);
+    void queueGuiRequest(quint64 token, const QJsonObject& request);
+    void queueOwnerThreadSet(quint64 token, const QJsonObject& request);
     bool event(QEvent* pEvent) override;
+    QJsonObject handleGuiRequest(const QJsonObject& request) const;
     QJsonObject handleLoad(const QJsonObject& request) const;
 
     PlayerManager* m_pPlayerManager;
+    EffectsManager* m_pEffectsManager{nullptr};
     QThread m_thread;
     ControlApiWorker* m_pWorker;
     bool m_listening{false};

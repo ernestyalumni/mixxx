@@ -3,6 +3,7 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QHostAddress>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QTcpSocket>
 #include <memory>
@@ -64,6 +65,35 @@ TEST_F(ControlApiServerTest, ControlsAndSubscriptionsDoNotNeedGuiEventProcessing
     EXPECT_TRUE(receive(&socket).value("ok").toBool());
 }
 
+TEST_F(ControlApiServerTest, InvalidMixerWritesLeaveDeckLevelsUnchanged) {
+    ControlObject deck1(ConfigKey("[ApiTestDeck1]", "volume"));
+    ControlObject deck2(ConfigKey("[ApiTestDeck2]", "volume"));
+    deck1.set(0.25);
+    deck2.set(0.75);
+    ControlApiServer server(0, nullptr);
+    QTcpSocket socket;
+    socket.connectToHost(QHostAddress::LocalHost, server.serverPort());
+    ASSERT_TRUE(socket.waitForConnected(500));
+
+    const auto setVolume = [&](const QString& group, QJsonValue value, int id) {
+        send(&socket, {{"op", "set"}, {"group", group}, {"key", "volume"},
+                              {"value", value}, {"id", id}});
+        const auto reply = receive(&socket);
+        EXPECT_EQ(reply.value("id").toInt(), id);
+        return reply;
+    };
+    for (const auto& reply : {setVolume("[ApiTestDeck1]", "loud", 1),
+                 setVolume("[ApiTestMissingDeck]", 1.0, 2)}) {
+        EXPECT_EQ(reply.value("ok"), QJsonValue(false));
+        EXPECT_FALSE(reply.value("error").toString().isEmpty());
+    }
+    EXPECT_DOUBLE_EQ(deck1.get(), 0.25);
+    EXPECT_DOUBLE_EQ(deck2.get(), 0.75);
+    ASSERT_TRUE(setVolume("[ApiTestDeck2]", 0.5, 3).value("ok").toBool());
+    EXPECT_DOUBLE_EQ(deck2.get(), 0.5);
+    EXPECT_DOUBLE_EQ(deck1.get(), 0.25);
+}
+
 TEST_F(ControlApiServerTest, PendingGuiLoadDoesNotBlockOtherClientsOrShutdown) {
     auto server = std::make_unique<ControlApiServer>(0, nullptr);
     QTcpSocket load, control;
@@ -104,6 +134,42 @@ TEST_F(ControlApiServerTest, EffectAckWaitsForOwnerThreadApplication) {
     EXPECT_TRUE(reply.value("ok").toBool());
     EXPECT_EQ(reply.value("id").toInt(), 99);
     EXPECT_DOUBLE_EQ(value.get(), .65);
+}
+
+TEST_F(ControlApiServerTest, MixerDiscoveryAndOwnerThreadWrites) {
+    ControlObject count(ConfigKey("[App]", "num_decks"));
+    count.addAlias(ConfigKey("[Master]", "num_decks"));
+    count.set(2);
+    ControlObject high(ConfigKey("[EqualizerRack1_[Channel4]_Effect1]", "parameter3"));
+    ControlApiServer server(0, nullptr);
+    QTcpSocket socket;
+    socket.connectToHost(QHostAddress::LocalHost, server.serverPort());
+    ASSERT_TRUE(socket.waitForConnected(500));
+    send(&socket, {{"op", "list"}, {"group", "[EqualizerRack1_[Channel4]_Effect1]"}});
+    const auto listed = receive(&socket);
+    EXPECT_TRUE(listed.value("ok").toBool());
+    EXPECT_TRUE(listed.value("keys").toArray().contains("parameter3"));
+
+    auto set = [&](const QString& group, const QString& key, double v) {
+        send(&socket, {{"op", "set"}, {"group", group}, {"key", key}, {"value", v}});
+        EXPECT_FALSE(socket.waitForReadyRead(20));
+        QElapsedTimer timer;
+        timer.start();
+        while (!socket.canReadLine() && timer.elapsed() < 1000) {
+            QCoreApplication::processEvents();
+            socket.waitForReadyRead(5);
+        }
+        return receive(&socket).value("ok").toBool();
+    };
+    EXPECT_TRUE(set("[App]", "num_decks", 3));
+    EXPECT_DOUBLE_EQ(count.get(), 3);
+    EXPECT_TRUE(set("[Master]", "num_decks", 4));
+    EXPECT_FALSE(set("[App]", "num_decks", 5));
+    EXPECT_FALSE(set("[App]", "num_decks", 3.5));
+    EXPECT_FALSE(set("[App]", "num_decks", 3));
+    EXPECT_DOUBLE_EQ(count.get(), 4);
+    EXPECT_TRUE(set("[EqualizerRack1_[Channel4]_Effect1]", "parameter3", 0.75));
+    EXPECT_DOUBLE_EQ(high.get(), 0.75);
 }
 
 TEST_F(ControlApiServerTest, GuiLoadReplyRetainsCorrelationId) {

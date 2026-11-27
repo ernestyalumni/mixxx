@@ -215,6 +215,18 @@ QSharedPointer<ControlDoublePrivate> ControlDoublePrivate::getDefaultControl() {
     return defaultCO;
 }
 
+QList<ConfigKey> ControlDoublePrivate::liveKeys() {
+    QList<ConfigKey> keys;
+    const MMutexLocker locker(&s_qCOHashMutex);
+    keys.reserve(s_qCOHash.size());
+    for (auto it = s_qCOHash.cbegin(); it != s_qCOHash.cend(); ++it) {
+        if (!it.value().isNull()) {
+            keys.append(it.key());
+        }
+    }
+    return keys;
+}
+
 // static
 QList<QSharedPointer<ControlDoublePrivate>> ControlDoublePrivate::getAllInstances() {
     QList<QSharedPointer<ControlDoublePrivate>> result;
